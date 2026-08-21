@@ -55,7 +55,7 @@ export const handler = async (event) => {
     return json(400, { error: "Bad request." });
   }
 
-  const { op, type, id, data } = payload;
+  const { op, type, id, data, mutations } = payload;
 
   try {
     if (op === "create") {
@@ -72,6 +72,26 @@ export const handler = async (event) => {
       if (!id) return json(400, { error: "Missing id for delete." });
       const result = await client.delete(id);
       return json(200, result);
+    }
+    if (op === "batch") {
+      if (!Array.isArray(mutations) || mutations.length === 0) return json(400, { error: "Missing mutations for batch." });
+      let txn = client.transaction();
+      for (const m of mutations) {
+        if (m.kind === "create") {
+          if (!m.type || !m.data) return json(400, { error: "Missing type/data in a batch create." });
+          txn = txn.create({ _type: m.type, ...stripMeta(m.data) });
+        } else if (m.kind === "patch") {
+          if (!m.id || !m.data) return json(400, { error: "Missing id/data in a batch patch." });
+          txn = txn.patch(m.id, (p) => p.set(stripMeta(m.data)));
+        } else if (m.kind === "delete") {
+          if (!m.id) return json(400, { error: "Missing id in a batch delete." });
+          txn = txn.delete(m.id);
+        } else {
+          return json(400, { error: `Unknown batch mutation kind "${m.kind}".` });
+        }
+      }
+      const result = await txn.commit();
+      return json(200, { results: result.results || [] });
     }
     return json(400, { error: `Unknown op "${op}".` });
   } catch (err) {

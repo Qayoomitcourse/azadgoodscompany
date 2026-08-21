@@ -71,3 +71,21 @@ export async function patchDoc(id, data) {
 export async function removeDoc(id) {
   return callWriteFn("delete", { id });
 }
+
+// Runs several create/patch/delete mutations as a single Sanity transaction —
+// one HTTP round trip instead of one per mutation. This is what makes
+// generating a bill (1 create + N shipment patches, sometimes + older-invoice
+// patches) and deleting an invoice (1 delete + several patches) fast even on
+// a slow connection, instead of N+1 sequential/near-sequential requests.
+// mutations: [{ kind: "create", type, data }, { kind: "patch", id, data }, { kind: "delete", id }]
+// Returns results in the same order as the mutations were given: creates
+// resolve to the created doc (with .id), patches/deletes to a plain ack.
+export async function batchWrite(mutations) {
+  if (!mutations || mutations.length === 0) return [];
+  const { results } = await callWriteFn("batch", { mutations });
+  return mutations.map((m, i) => {
+    const r = results[i] || {};
+    if (m.kind === "create") return { ...m.data, _id: r.id, id: r.id };
+    return r;
+  });
+}

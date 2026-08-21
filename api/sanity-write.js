@@ -48,7 +48,7 @@ export default async function handler(req, res) {
     return;
   }
 
-  const { op, type, id, data } = req.body || {};
+  const { op, type, id, data, mutations } = req.body || {};
 
   try {
     if (op === "create") {
@@ -67,6 +67,28 @@ export default async function handler(req, res) {
       if (!id) { res.status(400).json({ error: "Missing id for delete." }); return; }
       const result = await client.delete(id);
       res.status(200).json(result);
+      return;
+    }
+    if (op === "batch") {
+      if (!Array.isArray(mutations) || mutations.length === 0) { res.status(400).json({ error: "Missing mutations for batch." }); return; }
+      let txn = client.transaction();
+      for (const m of mutations) {
+        if (m.kind === "create") {
+          if (!m.type || !m.data) { res.status(400).json({ error: "Missing type/data in a batch create." }); return; }
+          txn = txn.create({ _type: m.type, ...stripMeta(m.data) });
+        } else if (m.kind === "patch") {
+          if (!m.id || !m.data) { res.status(400).json({ error: "Missing id/data in a batch patch." }); return; }
+          txn = txn.patch(m.id, (p) => p.set(stripMeta(m.data)));
+        } else if (m.kind === "delete") {
+          if (!m.id) { res.status(400).json({ error: "Missing id in a batch delete." }); return; }
+          txn = txn.delete(m.id);
+        } else {
+          res.status(400).json({ error: `Unknown batch mutation kind "${m.kind}".` });
+          return;
+        }
+      }
+      const result = await txn.commit();
+      res.status(200).json({ results: result.results || [] });
       return;
     }
     res.status(400).json({ error: `Unknown op "${op}".` });

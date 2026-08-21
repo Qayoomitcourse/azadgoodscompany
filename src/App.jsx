@@ -18,7 +18,7 @@ import {
   Eye,
   LogOut,
 } from "lucide-react";
-import { fetchAllTypes, createDoc, patchDoc, removeDoc } from "./sanityData";
+import { fetchAllTypes, createDoc, patchDoc, removeDoc, batchWrite } from "./sanityData";
 import { logout, isLoggedIn } from "./auth";
 
 const CACHE_KEY = "azad-transport-cache-v1";
@@ -485,11 +485,6 @@ function AppShell() {
         if (cancelled) return;
         applyData(data);
         setLoadError(null);
-        try {
-          localStorage.setItem(CACHE_KEY, JSON.stringify(data));
-        } catch {
-          /* storage full or unavailable — safe to ignore, cache is best-effort */
-        }
       })
       .catch((err) => {
         if (cancelled) return;
@@ -506,6 +501,20 @@ function AppShell() {
       cancelled = true;
     };
   }, []);
+
+  // Keep the localStorage cache in sync with every local change (not just full
+  // re-fetches). Without this, deleting/editing something updated the on-screen
+  // state but left the cache holding the old copy — so refreshing the page right
+  // after a delete would briefly (or, on a slow/failed background fetch, not so
+  // briefly) show the deleted item again, because the stale cache paints first.
+  useEffect(() => {
+    if (loading) return; // don't overwrite a good cache with the empty initial state
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ customers, transporters, shipments, invoices }));
+    } catch {
+      /* storage full or unavailable — safe to ignore, cache is best-effort */
+    }
+  }, [customers, transporters, shipments, invoices, loading]);
 
   const customerById = (id) => customers.find((c) => c.id === id);
   const transporterById = (id) => transporters.find((t) => t.id === id);
@@ -765,11 +774,14 @@ function AppShell() {
       const previousBalanceRefs = outstanding.map((i) => i.serial);
 
       const newInvoiceData = { serial, customerId, generatedDate: genDate, shipmentIds, total, payment: null, previousBalance, previousBalanceRefs, carriedForward: false };
-      const created = await createDoc("invoice", newInvoiceData);
 
-      await Promise.all([
-        ...shipmentIds.map((id) => patchDoc(id, { invoiced: true, invoiceSerial: serial })),
-        ...outstanding.map((i) => patchDoc(i.id, { carriedForward: true })),
+      // one network round trip for the whole thing (invoice create + every shipment
+      // patch + every rolled-forward invoice patch), instead of one request per item —
+      // this is what was making bill generation feel slow, especially on a weak connection.
+      const [created] = await batchWrite([
+        { kind: "create", type: "invoice", data: newInvoiceData },
+        ...shipmentIds.map((id) => ({ kind: "patch", id, data: { invoiced: true, invoiceSerial: serial } })),
+        ...outstanding.map((i) => ({ kind: "patch", id: i.id, data: { carriedForward: true } })),
       ]);
 
       setShipments((prev) => prev.map((s) => (shipmentIds.includes(s.id) ? { ...s, invoiced: true, invoiceSerial: serial } : s)));
@@ -825,12 +837,14 @@ function AppShell() {
       return { id: d.id, serial: d.serial, previousBalanceRefs: newRefs, previousBalance: newPreviousBalance };
     });
 
-    if (inv) await removeDoc(inv.id);
-    await Promise.all([
-      ...affectedShipmentIds.map((id) => patchDoc(id, { invoiced: false, invoiceSerial: null })),
-      ...releasedInvoiceIds.map((id) => patchDoc(id, { carriedForward: false })),
-      ...dependentUpdates.map((d) => patchDoc(d.id, { previousBalanceRefs: d.previousBalanceRefs, previousBalance: d.previousBalance })),
-    ]);
+    if (inv) {
+      await batchWrite([
+        { kind: "delete", id: inv.id },
+        ...affectedShipmentIds.map((id) => ({ kind: "patch", id, data: { invoiced: false, invoiceSerial: null } })),
+        ...releasedInvoiceIds.map((id) => ({ kind: "patch", id, data: { carriedForward: false } })),
+        ...dependentUpdates.map((d) => ({ kind: "patch", id: d.id, data: { previousBalanceRefs: d.previousBalanceRefs, previousBalance: d.previousBalance } })),
+      ]);
+    }
 
     setShipments((prev) => prev.map((s) => (s.invoiceSerial === serial ? { ...s, invoiced: false, invoiceSerial: null } : s)));
     setInvoices((prev) =>
