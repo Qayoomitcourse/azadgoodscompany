@@ -519,10 +519,25 @@ function AppShell() {
   const customerById = (id) => customers.find((c) => c.id === id);
   const transporterById = (id) => transporters.find((t) => t.id === id);
 
+  // Every write in this app used to run bare (`await removeDoc(id)` etc.) with
+  // no try/catch. If the write failed — most commonly an expired login
+  // session — the promise just rejected silently: no error, no rollback, the
+  // record stayed exactly as it was, and it looked to the user like nothing
+  // happened at all ("delete isn't working"). This wraps a write action so
+  // failures are always surfaced instead of disappearing.
+  async function withErrorAlert(action, fn) {
+    try {
+      return await fn();
+    } catch (err) {
+      window.alert(`${action} failed: ${err.message || "Please try again."}\n\nIf this keeps happening, you may need to log in again.`);
+      throw err;
+    }
+  }
+
   const nextOrderNo = useMemo(() => {
     const nums = shipments.map((s) => parseInt(s.orderNo.split("-")[1], 10) || 0);
-    const max = nums.length ? Math.max(...nums) : 124;
-    return "AGT-" + String(max + 1).padStart(6, "0");
+    const max = nums.length ? Math.max(...nums) : 0;
+    return "AGT-" + String(max + 1).padStart(4, "0");
   }, [shipments]);
 
   const enriched = shipments.map((s) => {
@@ -623,7 +638,9 @@ function AppShell() {
     const s = shipments.find((sh) => sh.id === id);
     if (s?.invoiceSerial) { window.alert("This shipment is on a generated bill and is locked. Delete the bill first (from Invoices) if it needs to be removed."); return; }
     if (window.confirm("Delete this shipment order? This cannot be undone.")) {
-      await removeDoc(id);
+      try {
+        await withErrorAlert("Deleting shipment", () => removeDoc(id));
+      } catch { return; }
       setShipments((prev) => prev.filter((s) => s.id !== id));
     }
   }
@@ -671,7 +688,9 @@ function AppShell() {
   async function deleteCustomer(id) {
     if (shipments.some((s) => s.customerId === id)) { window.alert("This customer has shipment orders on record and can't be deleted."); return; }
     if (window.confirm("Delete this customer?")) {
-      await removeDoc(id);
+      try {
+        await withErrorAlert("Deleting customer", () => removeDoc(id));
+      } catch { return; }
       setCustomers((prev) => prev.filter((c) => c.id !== id));
       if (editingCustomerId === id) cancelEditCustomer();
     }
@@ -700,7 +719,9 @@ function AppShell() {
   async function deleteTransporter(id) {
     if (shipments.some((s) => s.transporterId === id)) { window.alert("This transporter has shipment orders on record and can't be deleted."); return; }
     if (window.confirm("Delete this transporter?")) {
-      await removeDoc(id);
+      try {
+        await withErrorAlert("Deleting transporter", () => removeDoc(id));
+      } catch { return; }
       setTransporters((prev) => prev.filter((t) => t.id !== id));
       if (editingTransporterId === id) cancelEditTransporter();
     }
@@ -778,11 +799,16 @@ function AppShell() {
       // one network round trip for the whole thing (invoice create + every shipment
       // patch + every rolled-forward invoice patch), instead of one request per item —
       // this is what was making bill generation feel slow, especially on a weak connection.
-      const [created] = await batchWrite([
-        { kind: "create", type: "invoice", data: newInvoiceData },
-        ...shipmentIds.map((id) => ({ kind: "patch", id, data: { invoiced: true, invoiceSerial: serial } })),
-        ...outstanding.map((i) => ({ kind: "patch", id: i.id, data: { carriedForward: true } })),
-      ]);
+      let created;
+      try {
+        [created] = await withErrorAlert("Generating bill", () => batchWrite([
+          { kind: "create", type: "invoice", data: newInvoiceData },
+          ...shipmentIds.map((id) => ({ kind: "patch", id, data: { invoiced: true, invoiceSerial: serial } })),
+          ...outstanding.map((i) => ({ kind: "patch", id: i.id, data: { carriedForward: true } })),
+        ]));
+      } catch {
+        return null; // nothing was created or changed locally, so it's safe to just stop here
+      }
 
       setShipments((prev) => prev.map((s) => (shipmentIds.includes(s.id) ? { ...s, invoiced: true, invoiceSerial: serial } : s)));
       setInvoices((prev) => [
@@ -811,8 +837,18 @@ function AppShell() {
     setPrintBillData({ serial: inv.serial, customerName: senderName, rows: billRows, grandTotal: total, previousBalance: inv.previousBalance, previousBalanceRefs: inv.previousBalanceRefs });
   }
 
+  const [invoiceDeleteBusy, setInvoiceDeleteBusy] = useState(null); // holds the serial currently being deleted
   async function deleteInvoice(serial) {
+    if (invoiceDeleteBusy) return; // guard against double-clicks firing two deletes at once
     const inv = invoices.find((i) => i.serial === serial);
+    if (!inv) {
+      // Shouldn't normally happen, but if it ever does: DO NOT touch local
+      // state here. Removing it from the on-screen list without a matching
+      // server-side delete is exactly how a "deleted" invoice comes back
+      // after the next refresh.
+      window.alert("Couldn't find that bill in the current data — try refreshing the page and deleting it again.");
+      return;
+    }
     // bills whose "brought forward" balance included this one — deleting it needs to
     // correct their previousBalance/previousBalanceRefs too, or they'd point at a
     // now-deleted bill number forever.
@@ -822,7 +858,7 @@ function AppShell() {
       : "";
     if (!window.confirm(`Delete bill #${serial}? Its shipments will go back to "not invoiced" so you can correct and re-bill them.${warnDependents}`)) return;
 
-    const refs = inv?.previousBalanceRefs || [];
+    const refs = inv.previousBalanceRefs || [];
     const affectedShipmentIds = shipments.filter((s) => s.invoiceSerial === serial).map((s) => s.id);
     const releasedInvoiceIds = invoices.filter((i) => refs.includes(i.serial)).map((i) => i.id);
 
@@ -837,13 +873,22 @@ function AppShell() {
       return { id: d.id, serial: d.serial, previousBalanceRefs: newRefs, previousBalance: newPreviousBalance };
     });
 
-    if (inv) {
-      await batchWrite([
+    setInvoiceDeleteBusy(serial);
+    try {
+      // Local state is only ever updated AFTER the server confirms the delete
+      // — so a failed write (e.g. an expired login session) leaves the bill
+      // exactly as it was, with an alert explaining why, instead of quietly
+      // vanishing from the screen and reappearing on the next refresh.
+      await withErrorAlert("Deleting bill", () => batchWrite([
         { kind: "delete", id: inv.id },
         ...affectedShipmentIds.map((id) => ({ kind: "patch", id, data: { invoiced: false, invoiceSerial: null } })),
         ...releasedInvoiceIds.map((id) => ({ kind: "patch", id, data: { carriedForward: false } })),
         ...dependentUpdates.map((d) => ({ kind: "patch", id: d.id, data: { previousBalanceRefs: d.previousBalanceRefs, previousBalance: d.previousBalance } })),
-      ]);
+      ]));
+    } catch {
+      return; // withErrorAlert already showed the reason; nothing changed, so just stop
+    } finally {
+      setInvoiceDeleteBusy(null);
     }
 
     setShipments((prev) => prev.map((s) => (s.invoiceSerial === serial ? { ...s, invoiced: false, invoiceSerial: null } : s)));
@@ -1454,7 +1499,7 @@ function AppShell() {
                           {inv.payment && (
                             <button onClick={() => clearCustomerPayment(inv.serial)} style={iconBtn} title="Remove recorded payment"><X size={14} color={RUST} /></button>
                           )}
-                          <button onClick={() => deleteInvoice(inv.serial)} style={iconBtn} title="Delete this bill"><Trash2 size={14} color={RUST} /></button>
+                          <button onClick={() => deleteInvoice(inv.serial)} disabled={invoiceDeleteBusy === inv.serial} style={{ ...iconBtn, opacity: invoiceDeleteBusy === inv.serial ? 0.5 : 1, cursor: invoiceDeleteBusy === inv.serial ? "wait" : "pointer" }} title="Delete this bill"><Trash2 size={14} color={RUST} /></button>
                         </div>
                       </td>
                     </tr>

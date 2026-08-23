@@ -6,6 +6,37 @@ invoices) to Sanity instead of an in-memory array.
 
 ## Changelog (latest update)
 
+- **Fixed: deleted bills coming back / not deleting.** The real cause
+  wasn't the delete logic itself (that was already correct) — it was
+  that every save/delete in the app ran with no error handling at all.
+  Your login session lasts 12 hours and is cleared when the browser
+  tab closes (see `src/auth.js`); if it expired while you were on the
+  page, every delete/edit was silently rejected by the server with
+  **zero on-screen feedback** — the bill just sat there looking
+  "un-deleted." Every write in the app (delete bill, delete shipment,
+  delete customer/transporter, generate bill) now shows a clear alert
+  on failure telling you to log in again, instead of failing silently.
+  Deleting a bill also now waits for server confirmation before
+  removing it from your screen, so a failed delete can never disappear
+  and then reappear after a refresh.
+- **Shipment order numbers now start at 0001** (`AGT-0001`,
+  `AGT-0002`, …) instead of jumping to `AGT-000125` on a fresh/empty
+  dataset — that `124` was a leftover placeholder from testing.
+- Double-click protection added on "Delete bill" so clicking it twice
+  quickly can't fire two overlapping deletes.
+
+### Getting a clean slate for production
+To start production at bill #1 and order AGT-0001, delete your
+existing test customers/shipments/invoices from inside the app itself
+(Shipments tab and Invoices tab both have working Delete now) — order
+and invoice numbers are always computed from what's left in the
+database, so once it's empty, the next entry starts fresh at 0001 / 1.
+If you'd rather wipe everything at once, it's faster to delete the
+test documents directly in your Sanity Studio/Vision tool instead of
+one-by-one in the app.
+
+## Changelog (latest update)
+
 - **Login moved out of the app entirely, onto its own static page.**
   Visiting the site now first loads `index.html` — a plain HTML/CSS/JS
   page with the password form, no React involved — and only after a
