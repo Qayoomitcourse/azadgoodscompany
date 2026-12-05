@@ -1,0 +1,38 @@
+{
+  "name": "society-ledger",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "studio": "sanity dev",
+    "seed": "tsx --env-file=.env.local scripts/seed.ts",
+    "purge-cancelled": "tsx --env-file=.env.local scripts/purge-cancelled-receipts.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "backup": "tsx --env-file=.env.local scripts/backup.ts"
+  },
+  "dependencies": {
+    "@sanity/client": "^6.22.0",
+    "@sanity/vision": "^3.60.0",
+    "@types/qrcode": "^1.5.6",
+    "bcryptjs": "^2.4.3",
+    "next": "^14.2.35",
+    "next-auth": "^4.24.10",
+    "pdf-lib": "^1.17.1",
+    "qrcode": "^1.5.4",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "sanity": "^3.60.0",
+    "server-only": "^0.0.1",
+    "styled-components": "^6.1.13"
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "^2.4.6",
+    "@types/node": "^20.14.0",
+    "@types/react": "^18.3.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.5.0",
+    "vitest": "^2.1.0"
+  }
+}

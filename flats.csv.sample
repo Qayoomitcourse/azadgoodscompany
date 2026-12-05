@@ -1,0 +1,4 @@
+number,type,occupancy,owner,mobile,tenant,tenantMobile,monthly,annual,noc,arrears
+A-101,2BHK,Owner,Sharma A.,03001234501,,,,,,0
+A-102,2BHK,Tenant,Verma B.,03001234502,Khan K.,03211234502,2500,6000,5000,2500
+B-101,3BHK,Vacant,Patel C.,03001234503,,,1750,,,0
